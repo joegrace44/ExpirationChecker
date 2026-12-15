@@ -1,0 +1,31 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+packages/expiry-utils/dist/
+
+# Test output
+e2e/test-results/
+e2e/playwright-report/
+blob-report/
+
+# Local settings and secrets: never commit these
+.env
+.env.*
+!.env.example
+creds.txt
+*.pem
+
+# Editors and OS files
+.vscode/
+.idea/
+nbproject/
+.DS_Store
+Thumbs.db
+*.log
+
+# Personal notes, kept out of the repository
+docs/COMMIT_PLAN.md
+docs/DEPLOYMENT.md
+docs/REPORT_AND_VIDEO.md

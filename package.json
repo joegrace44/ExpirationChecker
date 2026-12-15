@@ -1,0 +1,32 @@
+{
+  "name": "expiration-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Expiration Check: a SaaS app that tracks food expiry dates and emails you before things go off.",
+  "workspaces": [
+    "packages/expiry-utils",
+    "backend",
+    "frontend",
+    "e2e"
+  ],
+  "scripts": {
+    "postinstall": "npm run build --workspace packages/expiry-utils",
+    "test": "npm run test --workspace packages/expiry-utils && npm run test:unit --workspace backend && npm run test --workspace frontend",
+    "test:integration": "npm run test:integration --workspace backend",
+    "test:e2e": "npm run test --workspace e2e",
+    "dev:api": "npm run dev --workspace backend",
+    "dev:web": "npm run dev --workspace frontend",
+    "lint": "eslint . --max-warnings 0"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0"
+  }
+}
