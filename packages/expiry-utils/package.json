@@ -1,0 +1,48 @@
+{
+  "name": "@expiration-check/expiry-utils",
+  "version": "1.0.0",
+  "description": "Expiry-date logic for Expiration Check: days left, status, urgency order, dashboard counts and suggested dates.",
+  "main": "dist/index.cjs",
+  "module": "dist/index.mjs",
+  "exports": {
+    ".": {
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "esbuild src/index.js --bundle --platform=neutral --format=cjs --outfile=dist/index.cjs --log-level=warning && esbuild src/index.js --bundle --platform=neutral --format=esm --outfile=dist/index.mjs --log-level=warning",
+    "test": "jest --coverage"
+  },
+  "keywords": [
+    "expiry",
+    "food",
+    "dates"
+  ],
+  "author": "Joseph Grace",
+  "license": "MIT",
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/preset-env": "^7.28.0",
+    "babel-jest": "^30.5.0",
+    "esbuild": "^0.28.2",
+    "jest": "^30.5.2"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "collectCoverageFrom": [
+      "src/**/*.js"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "lines": 80,
+        "branches": 60
+      }
+    }
+  }
+}
