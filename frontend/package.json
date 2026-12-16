@@ -1,0 +1,34 @@
+{
+  "name": "@expiration-check/frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Expiration Check web front-end: React and React-Bootstrap, hosted on S3 behind CloudFront.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "jest --coverage"
+  },
+  "dependencies": {
+    "@expiration-check/expiry-utils": "1.0.0",
+    "bootstrap": "^5.3.9",
+    "react": "^19.3.1",
+    "react-bootstrap": "^2.10.10",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/preset-env": "^7.28.0",
+    "@babel/preset-react": "^7.27.0",
+    "@testing-library/jest-dom": "^6.6.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@vitejs/plugin-react": "^6.3.1",
+    "babel-jest": "^30.5.0",
+    "identity-obj-proxy": "^3.0.0",
+    "jest": "^30.5.2",
+    "jest-environment-jsdom": "^30.5.2",
+    "vite": "^8.4.4"
+  }
+}

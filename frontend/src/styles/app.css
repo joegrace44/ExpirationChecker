@@ -1,0 +1,11 @@
+/* A few additions to Bootstrap. Everything else uses Bootstrap's own styles and utility classes. */
+body {
+  background-color: var(--bs-tertiary-bg);
+}
+
+/* Second line under an item name, date or person. */
+.item-sub {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
