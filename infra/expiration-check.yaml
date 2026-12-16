@@ -1,10 +1,11 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Expiration Check: Cognito user pool, RDS MySQL database, Elastic Beanstalk
-  Node.js API, S3 + CloudFront front-end (with /api/* routed to the API over
-  HTTPS), an SNS topic for email alerts and a daily EventBridge + Lambda
-  schedule that triggers them. Written for an AWS Academy Learner Lab: every
-  service that needs a role uses the existing LabRole / LabInstanceProfile.
+  Node.js app (the API, which also serves the React build), an SNS topic for
+  email alerts and a daily EventBridge + Lambda schedule that triggers them.
+  HTTPS comes from CloudFront in a separate stack (infra/cdn.yaml). Written
+  for an AWS Academy Learner Lab: every service that needs a role uses the
+  existing LabRole / LabInstanceProfile.
 
 Parameters:
   ProjectName:
@@ -227,111 +228,10 @@ Resources:
           Value: !Ref JobSecret
         - Namespace: aws:elasticbeanstalk:application:environment
           OptionName: APP_URL
-          Value: !Sub https://${Distribution.DomainName}
+          Value: !Sub http://${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
         - Namespace: aws:elasticbeanstalk:application:environment
           OptionName: TIME_ZONE
           Value: Europe/Dublin
-
-  # -------------------------------------------- Front-end: S3 + CloudFront
-  WebBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      OwnershipControls:
-        Rules:
-          - ObjectOwnership: BucketOwnerEnforced
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-
-  WebOriginAccessControl:
-    Type: AWS::CloudFront::OriginAccessControl
-    Properties:
-      OriginAccessControlConfig:
-        Name: !Sub ${ProjectName}-web-oac
-        OriginAccessControlOriginType: s3
-        SigningBehavior: always
-        SigningProtocol: sigv4
-
-  # API responses are never cached; the Authorization header is part of the
-  # key, which guarantees CloudFront passes it through to the API.
-  ApiCachePolicy:
-    Type: AWS::CloudFront::CachePolicy
-    Properties:
-      CachePolicyConfig:
-        Name: !Sub ${ProjectName}-api
-        DefaultTTL: 0
-        MinTTL: 0
-        MaxTTL: 1
-        ParametersInCacheKeyAndForwardedToOrigin:
-          EnableAcceptEncodingGzip: true
-          EnableAcceptEncodingBrotli: true
-          HeadersConfig:
-            HeaderBehavior: whitelist
-            Headers: [Authorization]
-          CookiesConfig:
-            CookieBehavior: none
-          QueryStringsConfig:
-            QueryStringBehavior: all
-
-  Distribution:
-    Type: AWS::CloudFront::Distribution
-    Properties:
-      DistributionConfig:
-        Enabled: true
-        Comment: !Sub ${ProjectName} web app and API
-        DefaultRootObject: index.html
-        HttpVersion: http2
-        PriceClass: PriceClass_100
-        Origins:
-          - Id: web
-            DomainName: !GetAtt WebBucket.RegionalDomainName
-            OriginAccessControlId: !GetAtt WebOriginAccessControl.Id
-            S3OriginConfig:
-              OriginAccessIdentity: ''
-          - Id: api
-            DomainName: !Sub ${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
-            CustomOriginConfig:
-              OriginProtocolPolicy: http-only
-              HTTPPort: 80
-              OriginReadTimeout: 30
-        DefaultCacheBehavior:
-          TargetOriginId: web
-          ViewerProtocolPolicy: redirect-to-https
-          AllowedMethods: [GET, HEAD]
-          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
-          Compress: true
-        CacheBehaviors:
-          - PathPattern: /api/*
-            TargetOriginId: api
-            ViewerProtocolPolicy: https-only
-            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
-            CachedMethods: [GET, HEAD]
-            CachePolicyId: !Ref ApiCachePolicy
-            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
-            Compress: true
-
-  WebBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref WebBucket
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Sid: CloudFrontReadOnly
-            Effect: Allow
-            Principal:
-              Service: cloudfront.amazonaws.com
-            Action: s3:GetObject
-            Resource: !Sub ${WebBucket.Arn}/*
-            Condition:
-              StringEquals:
-                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
 
   # ------------------------------------------- Daily alert schedule (FR5)
   AlertsFunction:
@@ -345,7 +245,7 @@ Resources:
       Timeout: 30
       Environment:
         Variables:
-          JOB_URL: !Sub https://${Distribution.DomainName}/api/jobs/expiry-alerts
+          JOB_URL: !Sub http://${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com/api/jobs/expiry-alerts
           JOB_SECRET: !Ref JobSecret
       Code:
         ZipFile: |
@@ -380,25 +280,16 @@ Resources:
       SourceArn: !GetAtt AlertsSchedule.Arn
 
 Outputs:
-  WebUrl:
-    Description: The app (HTTPS, through CloudFront)
-    Value: !Sub https://${Distribution.DomainName}
-  ApiDirectUrl:
-    Description: The API's own Elastic Beanstalk address (HTTP; users go through CloudFront)
+  AppUrl:
+    Description: The app on Elastic Beanstalk (HTTP). The HTTPS address comes from the CloudFront stack.
     Value: !Sub http://${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
+  ApiDomain:
+    Value: !Sub ${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:
     Value: !Ref UserPoolClient
-  WebBucketName:
-    Value: !Ref WebBucket
-  DistributionId:
-    Value: !Ref Distribution
   EbApplicationName:
     Value: !Ref EbApplication
   EbEnvironmentName:
     Value: !Ref ApiEnvironment
-  AlertsTopicArn:
-    Value: !Ref AlertsTopic
-  AlertsFunctionName:
-    Value: !Ref AlertsFunction

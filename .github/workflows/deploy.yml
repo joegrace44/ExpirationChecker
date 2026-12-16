@@ -5,8 +5,10 @@
 # on main when the repository variable DEPLOY_ENABLED is 'true'.
 #
 # CloudFormation creates or updates the stack (Cognito, RDS MySQL, Elastic
-# Beanstalk, S3 + CloudFront, SNS, Lambda + EventBridge), then the API goes to
-# Elastic Beanstalk and the React build to S3. Delete it all with destroy.yml.
+# Beanstalk, SNS, Lambda + EventBridge), then the API and the React build go to
+# Elastic Beanstalk together, then CloudFront is put in front for HTTPS (its
+# own stack: if the lab refuses it, the app still runs over HTTP). Delete it
+# all with destroy.yml.
 
 name: Deploy
 
@@ -28,9 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: aws-learner-lab
-      url: ${{ steps.infra.outputs.web_url }}
+      url: ${{ steps.cdn.outputs.web_url || steps.infra.outputs.web_url }}
     outputs:
-      web_url: ${{ steps.infra.outputs.web_url }}
+      web_url: ${{ steps.cdn.outputs.web_url || steps.infra.outputs.web_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,10 +59,13 @@ jobs:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           JOB_SECRET: ${{ secrets.JOB_SECRET }}
         run: bash scripts/aws-deploy.sh infra
-      - name: API (Elastic Beanstalk)
+      - name: API and front-end (Elastic Beanstalk)
         run: bash scripts/aws-deploy.sh api
-      - name: Front-end (S3 + CloudFront)
-        run: bash scripts/aws-deploy.sh web
+      - name: HTTPS (CloudFront)
+        id: cdn
+        run: bash scripts/aws-deploy.sh cdn
+      - name: Show the address
+        run: echo "### Live at ${{ steps.cdn.outputs.web_url || steps.infra.outputs.web_url }}" >> "$GITHUB_STEP_SUMMARY"
 
   smoke:
     name: Smoke and system tests on the live site (Playwright)
@@ -83,7 +88,7 @@ jobs:
       - name: Create the Cognito user the tests sign in as
         run: bash scripts/aws-deploy.sh smoke-user
       - run: npx playwright install --with-deps chromium
-      - name: Run the Playwright tests against CloudFront
+      - name: Run the Playwright tests against the live site
         env:
           E2E_BASE_URL: ${{ needs.deploy.outputs.web_url }}
           EXPECTED_COMMIT: ${{ github.sha }}

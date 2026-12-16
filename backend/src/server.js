@@ -1,5 +1,6 @@
 // starts the API. Elastic Beanstalk runs this with `node server.js` (bundled)
 // and sets PORT; locally `npm run dev` uses port 3000
+const path = require('node:path');
 const { createApp } = require('./app');
 const { loadConfig } = require('./config');
 const { createPool, migrate } = require('./db');
@@ -28,6 +29,7 @@ function main() {
     pool,
     verifyToken: createVerifier(config),
     notifier: createNotifier(config),
+    staticDir: path.join(__dirname, 'public'),
   });
 
   const server = app.listen(config.port, () => {

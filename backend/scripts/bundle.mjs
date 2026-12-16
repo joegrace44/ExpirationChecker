@@ -4,7 +4,8 @@
 //
 // esbuild packs the server, its dependencies and the expiry-utils library
 // into one file, so Elastic Beanstalk doesn't need to install anything.
-// output: backend/build/api/{server.js, package.json, Procfile, build_info.json}
+// if the front-end has been built (frontend/dist), it's copied into public/ so the API serves it too.
+// output: backend/build/api/{server.js, package.json, Procfile, build_info.json, public/}
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +49,12 @@ write(
   'build_info.json',
   `${JSON.stringify({ commit: process.env.GIT_COMMIT || 'local', builtAt: new Date().toISOString() }, null, 2)}\n`,
 );
+
+const web = path.resolve(root, '..', 'frontend', 'dist');
+if (fs.existsSync(path.join(web, 'index.html'))) {
+  fs.cpSync(web, path.join(out, 'public'), { recursive: true });
+  console.log('Included the front-end build in public/');
+}
 
 const size = fs.statSync(path.join(out, 'server.js')).size;
 console.log(`Bundled API into ${path.relative(process.cwd(), out)} (server.js ${(size / 1024).toFixed(0)} KB)`);

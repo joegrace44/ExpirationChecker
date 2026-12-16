@@ -2,24 +2,38 @@
 # Deploy Expiration Check to AWS. Used by the GitHub Actions pipeline; you can also run it yourself from Git Bash or the Learner Lab terminal.
 #
 #   bash scripts/aws-deploy.sh infra        create/update the CloudFormation stack
-#   bash scripts/aws-deploy.sh api          bundle the API and deploy it to Elastic Beanstalk
-#   bash scripts/aws-deploy.sh web          build the React app and upload it to S3 + CloudFront
+#   bash scripts/aws-deploy.sh api          build the React app, bundle it with the API and deploy to Elastic Beanstalk
+#   bash scripts/aws-deploy.sh cdn          put CloudFront (HTTPS) in front of the app, in its own stack
 #   bash scripts/aws-deploy.sh smoke-user   create/reset the Cognito user the smoke test signs in as
 #   bash scripts/aws-deploy.sh outputs      print the stack outputs
-#   bash scripts/aws-deploy.sh destroy      empty the web bucket and delete the whole stack
+#   bash scripts/aws-deploy.sh destroy      delete the CloudFront stack and the main stack
 #
 # Needs AWS credentials in the environment. "infra" also needs DB_PASSWORD
 # and JOB_SECRET. Optional: STACK_NAME (default expiration-check), GITHUB_SHA.
 set -euo pipefail
 
 STACK="${STACK_NAME:-expiration-check}"
+CDN_STACK="$STACK-cdn"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMMIT="${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo local)}"
 SHORT="${COMMIT:0:7}"
 
 output() {
-  aws cloudformation describe-stacks --stack-name "$STACK" \
+  aws cloudformation describe-stacks --stack-name "${2:-$STACK}" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+}
+
+stack_status() {
+  aws cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE
+}
+
+delete_if_failed() {
+  # a first attempt that failed can't be updated, only deleted and recreated
+  if [[ "$(stack_status "$1")" == "ROLLBACK_COMPLETE" ]]; then
+    echo "Stack $1 failed to create last time; deleting it before trying again."
+    aws cloudformation delete-stack --stack-name "$1"
+    aws cloudformation wait stack-delete-complete --stack-name "$1"
+  fi
 }
 
 github_output() {
@@ -32,15 +46,8 @@ deploy_infra() {
   : "${JOB_SECRET:?Set JOB_SECRET (GitHub secret JOB_SECRET)}"
   local account status platform
   account="$(aws sts get-caller-identity --query Account --output text)"
-  status="$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)"
-
-  if [[ "$status" == "ROLLBACK_COMPLETE" ]]; then
-    # A first attempt that failed can't be updated, only deleted and recreated.
-    echo "Stack $STACK failed to create last time; deleting it before trying again."
-    aws cloudformation delete-stack --stack-name "$STACK"
-    aws cloudformation wait stack-delete-complete --stack-name "$STACK"
-    status=NONE
-  fi
+  delete_if_failed "$STACK"
+  status="$(stack_status "$STACK")"
 
   if [[ "$status" == "NONE" ]]; then
     # Newest Node.js platform on Amazon Linux 2023.
@@ -57,7 +64,7 @@ deploy_infra() {
   fi
   echo "Platform: $platform"
 
-  echo "Deploying stack $STACK (the first run takes 15-25 minutes: RDS and CloudFront are slow to create)..."
+  echo "Deploying stack $STACK (the first run takes 15-20 minutes: RDS is slow to create)..."
   if ! aws cloudformation deploy \
     --template-file "$ROOT/infra/expiration-check.yaml" \
     --stack-name "$STACK" \
@@ -83,7 +90,14 @@ deploy_api() {
   env="$(output EbEnvironmentName)"
   label="api-$SHORT-$(date +%Y%m%d%H%M%S)"
 
-  echo "Bundling the API (commit $SHORT)..."
+  local pool client
+  pool="$(output UserPoolId)"
+  client="$(output UserPoolClientId)"
+  echo "Building the front-end for user pool $pool..."
+  VITE_AUTH_MODE=cognito VITE_COGNITO_USER_POOL_ID="$pool" VITE_COGNITO_CLIENT_ID="$client" \
+    GIT_COMMIT="$COMMIT" npm run build --workspace frontend --silent
+
+  echo "Bundling the API and front-end (commit $SHORT)..."
   GIT_COMMIT="$COMMIT" npm run bundle --workspace backend --silent
   mkdir -p "$ROOT/dist"
   rm -f "$ROOT/dist/api.zip"
@@ -113,26 +127,28 @@ deploy_api() {
   fi
 }
 
-deploy_web() {
-  local bucket distribution pool client
-  bucket="$(output WebBucketName)"
-  distribution="$(output DistributionId)"
-  pool="$(output UserPoolId)"
-  client="$(output UserPoolClientId)"
-
-  echo "Building the front-end for user pool $pool..."
-  VITE_AUTH_MODE=cognito VITE_COGNITO_USER_POOL_ID="$pool" VITE_COGNITO_CLIENT_ID="$client" \
-    GIT_COMMIT="$COMMIT" npm run build --workspace frontend --silent
-
-  echo "Uploading to s3://$bucket..."
-  # Hashed asset files never change, so browsers can cache them for a year.
-  aws s3 sync "$ROOT/frontend/dist/assets" "s3://$bucket/assets" \
-    --cache-control "public,max-age=31536000,immutable" --only-show-errors
-  # index.html must always be fresh so new deploys show up straight away.
-  aws s3 sync "$ROOT/frontend/dist" "s3://$bucket" --exclude "assets/*" --delete \
-    --cache-control "no-cache" --only-show-errors
-  aws cloudfront create-invalidation --distribution-id "$distribution" --paths "/index.html" "/" >/dev/null
-  echo "Front-end live at $(output WebUrl)"
+deploy_cdn() {
+  # cloudfront gives the app https. it's a separate stack so that if the lab refuses it,
+  # nothing else is rolled back and the app still works over http
+  local domain https
+  domain="$(output ApiDomain)"
+  delete_if_failed "$CDN_STACK"
+  echo "Deploying CloudFront stack $CDN_STACK in front of $domain (5-15 minutes the first time)..."
+  if aws cloudformation deploy \
+    --template-file "$ROOT/infra/cdn.yaml" \
+    --stack-name "$CDN_STACK" \
+    --no-fail-on-empty-changeset \
+    --parameter-overrides "ProjectName=$STACK" "AppDomain=$domain"; then
+    https="$(output HttpsUrl "$CDN_STACK")"
+    echo "App live over HTTPS at $https"
+    github_output web_url "$https"
+  else
+    echo "::warning::CloudFront couldn't be created, so the app is only on HTTP at $(output AppUrl). The reason:"
+    aws cloudformation describe-stack-events --stack-name "$CDN_STACK" \
+      --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" \
+      --output table | head -20 || true
+    github_output web_url "$(output AppUrl)"
+  fi
 }
 
 smoke_user() {
@@ -153,44 +169,39 @@ smoke_user() {
 }
 
 destroy_stack() {
-  local status bucket
-  status="$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)"
-  if [[ "$status" == "NONE" ]]; then
-    echo "Stack $STACK does not exist, so there is nothing to destroy."
-    return 0
-  fi
-  # CloudFormation can't delete a bucket that still has files in it.
-  bucket="$(output WebBucketName 2>/dev/null || true)"
-  if [[ -n "$bucket" && "$bucket" != "None" ]]; then
-    echo "Emptying s3://$bucket..."
-    aws s3 rm "s3://$bucket" --recursive --only-show-errors || true
-  fi
-  echo "Deleting stack $STACK (this takes 10-20 minutes: CloudFront and RDS are slow to delete)..."
-  aws cloudformation delete-stack --stack-name "$STACK"
-  if ! aws cloudformation wait stack-delete-complete --stack-name "$STACK"; then
-    echo "::error::The stack did not delete cleanly. The events that explain why:"
-    aws cloudformation describe-stack-events --stack-name "$STACK" \
-      --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" \
-      --output table | head -40
-    exit 1
-  fi
-  echo "Stack $STACK deleted."
+  local name
+  for name in "$CDN_STACK" "$STACK"; do
+    if [[ "$(stack_status "$name")" == "NONE" ]]; then
+      echo "Stack $name does not exist, so there is nothing to delete."
+      continue
+    fi
+    echo "Deleting stack $name (this can take 10-20 minutes)..."
+    aws cloudformation delete-stack --stack-name "$name"
+    if ! aws cloudformation wait stack-delete-complete --stack-name "$name"; then
+      echo "::error::Stack $name did not delete cleanly. The events that explain why:"
+      aws cloudformation describe-stack-events --stack-name "$name" \
+        --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" \
+        --output table | head -40
+      exit 1
+    fi
+    echo "Stack $name deleted."
+  done
 }
 
 print_outputs() {
   aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs[].[OutputKey, OutputValue]' --output table
-  github_output web_url "$(output WebUrl)"
+  github_output web_url "$(output AppUrl)"
 }
 
 case "${1:-}" in
   infra) deploy_infra ;;
   api) deploy_api ;;
-  web) deploy_web ;;
+  cdn) deploy_cdn ;;
   smoke-user) smoke_user ;;
   outputs) print_outputs ;;
   destroy) destroy_stack ;;
   *)
-    echo "Usage: bash scripts/aws-deploy.sh infra|api|web|smoke-user|outputs|destroy" >&2
+    echo "Usage: bash scripts/aws-deploy.sh infra|api|cdn|smoke-user|outputs|destroy" >&2
     exit 2
     ;;
 esac

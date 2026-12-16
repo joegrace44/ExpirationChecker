@@ -1,0 +1,52 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Expiration Check: CloudFront in front of the Elastic Beanstalk app, so users
+  get HTTPS. Kept in its own stack and using legacy cache settings,
+  because the Learner Lab can't create origin access controls or custom
+  cache policies. If this stack can't be created, the app still works over
+  HTTP from the main stack.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: expiration-check
+  AppDomain:
+    Type: String
+    Description: The Elastic Beanstalk domain (the main stack's ApiDomain output).
+
+Resources:
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub ${ProjectName} over HTTPS
+        HttpVersion: http2
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: app
+            DomainName: !Ref AppDomain
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+              HTTPPort: 80
+              OriginReadTimeout: 30
+        DefaultCacheBehavior:
+          TargetOriginId: app
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          # legacy cache settings rather than a cache policy (the lab can't create those).
+          # nothing is cached, and the sign-in token is passed through to the app
+          ForwardedValues:
+            QueryString: true
+            Headers: [Authorization]
+            Cookies:
+              Forward: none
+          MinTTL: 0
+          DefaultTTL: 0
+          MaxTTL: 0
+          Compress: true
+
+Outputs:
+  HttpsUrl:
+    Value: !Sub https://${Distribution.DomainName}

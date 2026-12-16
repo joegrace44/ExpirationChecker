@@ -5,7 +5,7 @@
 # (expiration-check) in the box. Anything else and the workflow stops before
 # touching AWS. Start the Learner Lab and refresh the AWS secrets first.
 #
-# This empties the front-end bucket and deletes the CloudFormation stack, which
+# This deletes the CloudFront stack and the main CloudFormation stack, which
 # removes Cognito users, the RDS database and its data, Elastic Beanstalk,
 # CloudFront, SNS, the Lambda and its schedule. Run deploy.yml to rebuild it.
 
@@ -63,5 +63,5 @@ jobs:
             echo "::error::AWS rejected the credentials. Start the lab, run 'node scripts/set-aws-secrets.mjs creds.txt', then re-run this workflow."
             exit 1
           fi
-      - name: Empty the web bucket and delete the stack
+      - name: Delete the stacks
         run: bash scripts/aws-deploy.sh destroy
