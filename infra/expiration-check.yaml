@@ -178,9 +178,11 @@ Resources:
         - Namespace: aws:autoscaling:launchconfiguration
           OptionName: IamInstanceProfile
           Value: LabInstanceProfile
+        # no VpcId on the group, so !Ref gives its name, which is what elastic beanstalk
+        # expects when it launches into the default VPC (the ID is rejected as "does not exist")
         - Namespace: aws:autoscaling:launchconfiguration
           OptionName: SecurityGroups
-          Value: !GetAtt AppSecurityGroup.GroupId
+          Value: !Ref AppSecurityGroup
         - Namespace: aws:ec2:instances
           OptionName: InstanceTypes
           Value: !Ref InstanceType
