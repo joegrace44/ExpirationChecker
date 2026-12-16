@@ -1,0 +1,14 @@
+{
+  "name": "@expiration-check/e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end and smoke tests (Playwright). Runs against a local stack, or the deployed site with E2E_BASE_URL.",
+  "scripts": {
+    "test": "playwright test",
+    "test:smoke": "playwright test --grep @smoke"
+  },
+  "devDependencies": {
+    "@expiration-check/expiry-utils": "1.0.0",
+    "@playwright/test": "1.63.0"
+  }
+}
