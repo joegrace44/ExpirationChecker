@@ -1,0 +1,67 @@
+# Delete everything Expiration Check runs on AWS (W13: "add a confirmation
+# step before destroying your stack").
+#
+# Actions tab > Destroy > Run workflow, then type the stack name
+# (expiration-check) in the box. Anything else and the workflow stops before
+# touching AWS. Start the Learner Lab and refresh the AWS secrets first.
+#
+# This empties the front-end bucket and deletes the CloudFormation stack, which
+# removes Cognito users, the RDS database and its data, Elastic Beanstalk,
+# CloudFront, SNS, the Lambda and its schedule. Run deploy.yml to rebuild it.
+
+name: Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type the stack name (expiration-check) to confirm. This deletes the database and all users.
+        required: true
+        type: string
+
+concurrency:
+  group: aws-learner-lab
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  STACK_NAME: expiration-check
+
+jobs:
+  confirm:
+    name: Check the confirmation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop unless the stack name was typed
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [[ "$CONFIRM" != "$STACK_NAME" ]]; then
+            echo "::error::You typed '$CONFIRM'. Type '$STACK_NAME' exactly to destroy the stack. Nothing was deleted."
+            exit 1
+          fi
+          echo "Confirmed: destroying $STACK_NAME."
+
+  destroy:
+    name: Delete the CloudFormation stack
+    needs: confirm
+    runs-on: ubuntu-latest
+    environment:
+      name: aws-learner-lab
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (Learner Lab session)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Check the credentials are still valid
+        run: |
+          if ! aws sts get-caller-identity > /dev/null; then
+            echo "::error::AWS rejected the credentials. Start the lab, run 'node scripts/set-aws-secrets.mjs creds.txt', then re-run this workflow."
+            exit 1
+          fi
+      - name: Empty the web bucket and delete the stack
+        run: bash scripts/aws-deploy.sh destroy

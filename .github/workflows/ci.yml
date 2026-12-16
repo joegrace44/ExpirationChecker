@@ -1,0 +1,153 @@
+# Expiration Check continuous integration (and optional continuous deployment)
+#
+#   lint ────┐
+#   library ─┤
+#   api ─────┼─> e2e (Playwright) ─┐
+#   web ─────┘                      ├─> deploy (calls deploy.yml) when DEPLOY_ENABLED=true
+#   infra (cfn-lint) ───────────────┘
+#
+# Every push and pull request runs lint and all the tests. Deploying is
+# separate (W13 "3rd version": decouple IaC/deploy from the code checks):
+#   - deploy.yml   run on demand from the Actions tab, or automatically after a
+#                  green build on main if the repository variable
+#                  DEPLOY_ENABLED is 'true'
+#   - destroy.yml  run on demand to delete everything, after typing the stack
+#                  name to confirm
+# Learner Lab credentials only work while a lab session is running, so
+# automatic deploys are off unless you turn them on. See docs/DEPLOYMENT.md.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '22'
+
+jobs:
+  lint:
+    name: Lint (ESLint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  library:
+    name: Library tests (Jest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm test --workspace packages/expiry-utils
+
+  api:
+    name: API unit and integration tests (Jest, Supertest, MySQL)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: expirycheck_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DB_HOST: 127.0.0.1
+      TEST_DB_USER: root
+      TEST_DB_PASSWORD: root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm run test:unit --workspace backend
+      - name: Integration tests against MySQL
+        run: npm run test:integration --workspace backend
+
+  web:
+    name: Front-end tests (Jest, React Testing Library) and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm test --workspace frontend
+      - name: Production build
+        run: npm run build --workspace frontend
+
+  infra:
+    name: Validate CloudFormation (cfn-lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install cfn-lint
+      - run: cfn-lint --regions us-east-1 -- infra/expiration-check.yaml
+
+  e2e:
+    name: End-to-end tests (Playwright)
+    needs: [lint, library, api, web]
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: expirycheck_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DB_HOST: 127.0.0.1
+      TEST_DB_USER: root
+      TEST_DB_PASSWORD: root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Start the API and front-end, then drive them with Chromium
+        run: npm test --workspace e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+
+  deploy:
+    name: Deploy to AWS
+    needs: [e2e, infra]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit

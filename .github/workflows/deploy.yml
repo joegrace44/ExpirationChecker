@@ -1,0 +1,95 @@
+# Deploy Expiration Check to AWS, then smoke-test the live site.
+#
+# Run it on demand: Actions tab > Deploy > Run workflow (start the Learner Lab
+# and refresh the AWS secrets first). ci.yml also calls it after a green build
+# on main when the repository variable DEPLOY_ENABLED is 'true'.
+#
+# CloudFormation creates or updates the stack (Cognito, RDS MySQL, Elastic
+# Beanstalk, S3 + CloudFront, SNS, Lambda + EventBridge), then the API goes to
+# Elastic Beanstalk and the React build to S3. Delete it all with destroy.yml.
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: aws-learner-lab
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  deploy:
+    name: Deploy to AWS
+    runs-on: ubuntu-latest
+    environment:
+      name: aws-learner-lab
+      url: ${{ steps.infra.outputs.web_url }}
+    outputs:
+      web_url: ${{ steps.infra.outputs.web_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Configure AWS credentials (Learner Lab session)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Check the credentials are still valid
+        run: |
+          if ! aws sts get-caller-identity > /dev/null; then
+            echo "::error::AWS rejected the credentials. Learner Lab credentials stop working when the session ends: start the lab, run 'node scripts/set-aws-secrets.mjs creds.txt', then re-run this job."
+            exit 1
+          fi
+      - name: Infrastructure (CloudFormation)
+        id: infra
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          JOB_SECRET: ${{ secrets.JOB_SECRET }}
+        run: bash scripts/aws-deploy.sh infra
+      - name: API (Elastic Beanstalk)
+        run: bash scripts/aws-deploy.sh api
+      - name: Front-end (S3 + CloudFront)
+        run: bash scripts/aws-deploy.sh web
+
+  smoke:
+    name: Smoke and system tests on the live site (Playwright)
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Configure AWS credentials (Learner Lab session)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Create the Cognito user the tests sign in as
+        run: bash scripts/aws-deploy.sh smoke-user
+      - run: npx playwright install --with-deps chromium
+      - name: Run the Playwright tests against CloudFront
+        env:
+          E2E_BASE_URL: ${{ needs.deploy.outputs.web_url }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: npm test --workspace e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-live
+          path: e2e/playwright-report
