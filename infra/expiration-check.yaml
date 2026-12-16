@@ -1,0 +1,404 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Expiration Check: Cognito user pool, RDS MySQL database, Elastic Beanstalk
+  Node.js API, S3 + CloudFront front-end (with /api/* routed to the API over
+  HTTPS), an SNS topic for email alerts and a daily EventBridge + Lambda
+  schedule that triggers them. Written for an AWS Academy Learner Lab: every
+  service that needs a role uses the existing LabRole / LabInstanceProfile.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: expiration-check
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+    Description: Prefix for resource names (lowercase letters, numbers and dashes).
+  DbPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    AllowedPattern: '^[A-Za-z0-9]+$'
+    Description: Master password for the MySQL database (letters and numbers only).
+  JobSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Shared secret the daily alert Lambda sends to the API.
+  SolutionStackName:
+    Type: String
+    Description: >-
+      Elastic Beanstalk Node.js platform, e.g. "64bit Amazon Linux 2023 v6.x.x running Node.js 22".
+      The deploy script looks up the newest one.
+  ApiCnamePrefix:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{3,60}$'
+    Description: Unique sub-domain for the API environment (<prefix>.<region>.elasticbeanstalk.com).
+  AlertSchedule:
+    Type: String
+    Default: cron(0 8 * * ? *)
+    Description: When the daily alert runs (UTC). 08:00 UTC is 8am in Ireland in winter.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small, t2.micro]
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues: [db.t3.micro, db.t4g.micro, db.t3.small]
+
+Resources:
+  # ---------------------------------------------------------------- Users (FR1)
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${ProjectName}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your Expiration Check code
+        EmailMessage: 'Your Expiration Check confirmation code is {####}'
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub ${ProjectName}-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
+
+  # ----------------------------------------------------------- Email alerts (FR5)
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${ProjectName}-alerts
+      DisplayName: Expiration Check
+
+  # --------------------------------------------------------------- Networking
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Attached to the API instances so the database can allow them in.
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-app
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MySQL, reachable only from the API instances.
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt AppSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-db
+
+  # ----------------------------------------------------------------- Database
+  Database:
+    Type: AWS::RDS::DBInstance
+    # The password comes from a NoEcho parameter fed by a GitHub secret. Secrets
+    # Manager would be better in production (see the report's limitations).
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1011]
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub ${ProjectName}-db
+      Engine: mysql
+      EngineVersion: '8.0'
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: '20'
+      StorageType: gp2
+      StorageEncrypted: true
+      DBName: expirycheck
+      MasterUsername: appadmin
+      MasterUserPassword: !Ref DbPassword
+      VPCSecurityGroups: [!GetAtt DbSecurityGroup.GroupId]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 0
+      MonitoringInterval: 0
+      EnablePerformanceInsights: false
+      AutoMinorVersionUpgrade: true
+
+  # ------------------------------------------------------- REST API (Node.js)
+  EbApplication:
+    Type: AWS::ElasticBeanstalk::Application
+    Properties:
+      ApplicationName: !Ref ProjectName
+      Description: Expiration Check REST API
+
+  ApiEnvironment:
+    Type: AWS::ElasticBeanstalk::Environment
+    Properties:
+      ApplicationName: !Ref EbApplication
+      EnvironmentName: !Sub ${ProjectName}-api
+      CNAMEPrefix: !Ref ApiCnamePrefix
+      SolutionStackName: !Ref SolutionStackName
+      Tier:
+        Name: WebServer
+        Type: Standard
+      OptionSettings:
+        - Namespace: aws:elasticbeanstalk:environment
+          OptionName: EnvironmentType
+          Value: SingleInstance
+        - Namespace: aws:elasticbeanstalk:environment
+          OptionName: ServiceRole
+          Value: LabRole
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: IamInstanceProfile
+          Value: LabInstanceProfile
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: SecurityGroups
+          Value: !GetAtt AppSecurityGroup.GroupId
+        - Namespace: aws:ec2:instances
+          OptionName: InstanceTypes
+          Value: !Ref InstanceType
+        - Namespace: aws:elasticbeanstalk:healthreporting:system
+          OptionName: SystemType
+          Value: basic
+        - Namespace: aws:elasticbeanstalk:managedactions
+          OptionName: ManagedActionsEnabled
+          Value: 'false'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: NODE_ENV
+          Value: production
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: AUTH_MODE
+          Value: cognito
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: COGNITO_USER_POOL_ID
+          Value: !Ref UserPool
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: COGNITO_CLIENT_ID
+          Value: !Ref UserPoolClient
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DB_HOST
+          Value: !GetAtt Database.Endpoint.Address
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DB_PORT
+          Value: !GetAtt Database.Endpoint.Port
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DB_NAME
+          Value: expirycheck
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DB_USER
+          Value: appadmin
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DB_PASSWORD
+          Value: !Ref DbPassword
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNS_TOPIC_ARN
+          Value: !Ref AlertsTopic
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: APP_REGION
+          Value: !Ref AWS::Region
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: JOB_SECRET
+          Value: !Ref JobSecret
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: APP_URL
+          Value: !Sub https://${Distribution.DomainName}
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: TIME_ZONE
+          Value: Europe/Dublin
+
+  # -------------------------------------------- Front-end: S3 + CloudFront
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  WebOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${ProjectName}-web-oac
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # API responses are never cached; the Authorization header is part of the
+  # key, which guarantees CloudFront passes it through to the API.
+  ApiCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub ${ProjectName}-api
+        DefaultTTL: 0
+        MinTTL: 0
+        MaxTTL: 1
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+          HeadersConfig:
+            HeaderBehavior: whitelist
+            Headers: [Authorization]
+          CookiesConfig:
+            CookieBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: all
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub ${ProjectName} web app and API
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: api
+            DomainName: !Sub ${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+              HTTPPort: 80
+              OriginReadTimeout: 30
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          Compress: true
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref ApiCachePolicy
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+            Compress: true
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # ------------------------------------------- Daily alert schedule (FR5)
+  AlertsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ProjectName}-daily-alerts
+      Description: Once a day, asks the API to email users about items that are expiring.
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/LabRole
+      Timeout: 30
+      Environment:
+        Variables:
+          JOB_URL: !Sub https://${Distribution.DomainName}/api/jobs/expiry-alerts
+          JOB_SECRET: !Ref JobSecret
+      Code:
+        ZipFile: |
+          exports.handler = async () => {
+            const response = await fetch(process.env.JOB_URL, {
+              method: 'POST',
+              headers: { 'x-job-secret': process.env.JOB_SECRET },
+            });
+            const body = await response.text();
+            console.log(`Alert job returned ${response.status}: ${body}`);
+            if (!response.ok) throw new Error(`Alert job failed with ${response.status}`);
+            return JSON.parse(body);
+          };
+
+  AlertsSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub ${ProjectName}-daily-alerts
+      Description: Runs the expiry alert job every morning.
+      ScheduleExpression: !Ref AlertSchedule
+      State: ENABLED
+      Targets:
+        - Id: daily-alerts
+          Arn: !GetAtt AlertsFunction.Arn
+
+  AlertsSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AlertsFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AlertsSchedule.Arn
+
+Outputs:
+  WebUrl:
+    Description: The app (HTTPS, through CloudFront)
+    Value: !Sub https://${Distribution.DomainName}
+  ApiDirectUrl:
+    Description: The API's own Elastic Beanstalk address (HTTP; users go through CloudFront)
+    Value: !Sub http://${ApiCnamePrefix}.${AWS::Region}.elasticbeanstalk.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  WebBucketName:
+    Value: !Ref WebBucket
+  DistributionId:
+    Value: !Ref Distribution
+  EbApplicationName:
+    Value: !Ref EbApplication
+  EbEnvironmentName:
+    Value: !Ref ApiEnvironment
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic
+  AlertsFunctionName:
+    Value: !Ref AlertsFunction
