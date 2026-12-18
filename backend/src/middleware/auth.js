@@ -25,7 +25,7 @@ function localVerifier() {
   return async (token) => {
     if (!token.startsWith('local.')) throw new Error('Not a local token.');
     const claims = JSON.parse(Buffer.from(token.slice('local.'.length), 'base64url').toString('utf8'));
-    if (typeof claims.sub !== 'string' || !claims.sub || typeof claims.email !== 'string') {
+    if (typeof claims.sub !== 'string' || !claims.sub || typeof claims.email !== 'string' || !claims.email) {
       throw new Error('Local token is missing sub or email.');
     }
     return { sub: claims.sub, email: claims.email };

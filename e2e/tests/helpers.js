@@ -21,9 +21,12 @@ async function signIn(page) {
   if (!email) {
     email = `e2e-${Date.now()}@example.com`;
     await page.getByRole('link', { name: 'Create an account' }).click();
+    // wait for the sign-up page, or the email can land in the sign-in form as it goes away
+    await expect(page.getByRole('heading', { name: 'Create an account' })).toBeVisible();
     await page.getByLabel('Email').fill(email);
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
     await page.getByLabel('Confirmation code').fill('123456');
     await page.getByRole('button', { name: 'Confirm email' }).click();
     await expect(page.getByText('Email confirmed. Sign in to continue.')).toBeVisible();

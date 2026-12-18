@@ -27,6 +27,8 @@ export function createLocalAuth(storage = window.localStorage) {
   return {
     async signUp(email, password) {
       const accounts = load();
+      // like cognito, an account needs a real email address
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthError('InvalidParameterException', 'Enter a valid email address.');
       if (accounts[email]) throw new AuthError('UsernameExistsException', 'An account with this email already exists. Sign in instead.');
       if (password.length < 8) throw new AuthError('InvalidPasswordException', 'Password must be at least 8 characters.');
       accounts[email] = { password, confirmed: false };
